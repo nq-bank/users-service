@@ -3,6 +3,7 @@ package main
 import (
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 
 	"google.golang.org/grpc"
@@ -10,28 +11,45 @@ import (
 
 	usersv1 "github.com/nq-bank/proto-contracts/gen/users/v1"
 	"github.com/nq-bank/users-service/internal/handler"
+	"github.com/nq-bank/users-service/internal/httpapi"
 	"github.com/nq-bank/users-service/internal/store"
 )
 
-func main() {
-	port := os.Getenv("GRPC_PORT")
-	if port == "" {
-		port = "50051"
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
 	}
+	return def
+}
 
-	lis, err := net.Listen("tcp", ":"+port)
+func main() {
+	grpcPort := envOr("GRPC_PORT", "50051")
+	httpPort := envOr("HTTP_PORT", "8081")
+
+	st := store.NewMemory()
+
+	lis, err := net.Listen("tcp", ":"+grpcPort)
 	if err != nil {
-		slog.Error("listen", "err", err)
+		slog.Error("listen grpc", "err", err)
 		os.Exit(1)
 	}
 
 	srv := grpc.NewServer()
-	usersv1.RegisterUserServiceServer(srv, handler.New(store.NewMemory()))
+	usersv1.RegisterUserServiceServer(srv, handler.New(st))
 	reflection.Register(srv)
 
-	slog.Info("users-service listening", "port", port)
-	if err := srv.Serve(lis); err != nil {
-		slog.Error("serve", "err", err)
+	go func() {
+		slog.Info("users-service gRPC listening", "port", grpcPort)
+		if err := srv.Serve(lis); err != nil {
+			slog.Error("serve grpc", "err", err)
+			os.Exit(1)
+		}
+	}()
+
+	// HTTP-фасад поверх того же store — для браузерного фронта.
+	slog.Info("users-service HTTP listening", "port", httpPort)
+	if err := http.ListenAndServe(":"+httpPort, httpapi.New(st).Routes()); err != nil {
+		slog.Error("serve http", "err", err)
 		os.Exit(1)
 	}
 }
